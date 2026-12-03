@@ -1,0 +1,59 @@
+name: Quality
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Check JavaScript syntax
+        run: for f in js/*.js js/views/*.js sw.js; do node --check "$f"; done
+
+      - name: Run unit tests in three time zones
+        run: |
+          for tz in Australia/Brisbane America/New_York UTC; do
+            echo "TZ=$tz"
+            TZ=$tz node --test "tests/*.test.js"
+          done
+
+      - name: Check that the page loads only local scripts and styles
+        shell: bash
+        run: |
+          if grep -n -E '<script[^>]+src="https?:|<link[^>]+href="https?:' index.html; then
+            echo "External scripts or stylesheets found; keep the app self-contained."
+            exit 1
+          fi
+
+      - name: Check every file the service worker caches exists
+        shell: bash
+        run: |
+          node -e "
+            const src = require('fs').readFileSync('sw.js', 'utf8');
+            const files = JSON.parse(src.match(/const FILES = (\[[\s\S]*?\]);/)[1].replace(/'/g, '\"'));
+            const missing = files.filter((f) => f !== './' && !require('fs').existsSync(f));
+            if (missing.length) { console.error('Missing:', missing); process.exit(1); }
+            console.log(files.length + ' cached files present');
+          "
+
+      - name: Check for unresolved merge markers
+        shell: bash
+        run: |
+          if grep -R -n -E '^(<<<<<<<|=======|>>>>>>>)' --exclude-dir=.git .; then
+            exit 1
+          fi
